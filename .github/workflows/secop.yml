@@ -1,4 +1,4 @@
-name: Control semanal de disponibilidad SECOP II
+name: Preseleccion semanal SECOP II
 on:
   schedule:
     - cron: '15 11 * * 3'
@@ -10,22 +10,36 @@ jobs:
   disponibilidad:
     if: github.event.repository.private == false
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 6
     steps:
-      - name: Validar consulta oficial sin publicar expedientes
+      - name: Consultar contratos de agua y saneamiento sin publicar expedientes
         run: |
           python3 - <<'PY'
           import json, urllib.request, urllib.parse, datetime, os
           today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-5))).date()
-          since = today - datetime.timedelta(days=14)
-          terms = ["ACUEDUCTO","ALCANTARILLADO","AGUA POTABLE","CARROTANQUE","PTAP","PTAR"]
+          since = today - datetime.timedelta(days=21)
+          terms = ["ACUEDUCTO","ALCANTARILLADO","AGUA POTABLE","CARROTANQUE","PLANTA DE TRATAMIENTO","PTAP","PTAR"]
           query = " OR ".join("upper(descripcion_del_proceso) like '%"+t+"%'" for t in terms)
-          params = {"$select":"count(id_contrato) as cantidad","$where":f"fecha_de_firma >= '{since}T00:00:00' AND fecha_de_firma < '{today}T00:00:00' AND ({query})"}
-          url = "https://www.datos.gov.co/resource/jbjy-vk9h.json?"+urllib.parse.urlencode(params)
-          with urllib.request.urlopen(url, timeout=100) as r:
-              count = int(json.load(r)[0]["cantidad"])
-          print("Consulta de conteo comprobada")
+          where = f"fecha_de_firma >= '{since}T00:00:00' AND fecha_de_firma < '{today}T00:00:00' AND ({query})"
+          endpoint = "https://www.datos.gov.co/resource/jbjy-vk9h.json?"
+          def get(params):
+              url = endpoint + urllib.parse.urlencode(params)
+              with urllib.request.urlopen(url, timeout=100) as r:
+                  return json.load(r), url
+          count_data, url = get({"$select":"count(id_contrato) as cantidad","$where":where})
+          grouped, grouped_url = get({"$select":"departamento,ciudad,count(id_contrato) as cantidad","$where":where,"$group":"departamento,ciudad","$order":"cantidad DESC, departamento, ciudad","$limit":2000})
+          count = int(count_data[0]["cantidad"])
+          assert sum(int(row["cantidad"]) for row in grouped) == count, "Agrupación incompleta o fuente cambió durante consulta"
+          print(f"Consulta oficial comprobada: {count} coincidencias y {len(grouped)} grupos territoriales.")
+          # Respetar embargo de investigación privada hasta 3 de enero.
           if today >= datetime.date(2027,1,3):
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-                  print(f"SECOP II · Desde {since} hasta ayer, hora de Colombia. {count} coincidencias textuales por fecha de firma. Requieren revisión. [Consulta oficial]({url})",file=f)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                  print(f"## SECOP II · {since} a {today} (excluido el día final)\n",file=f)
+                  print(f"{count} coincidencias de texto por fecha de firma. No son casos de irregularidad ni prueban ejecución física. Las etiquetas territoriales necesitan conciliación DIVIPOLA.\n",file=f)
+                  print(f"[Consulta original]({url}) · [Grupos territoriales]({grouped_url})\n",file=f)
+                  print("| Departamento | Ciudad declarada | Coincidencias |\n|---|---|---:|",file=f)
+                  def clean(s): return str(s or "No informado").replace("|","/").replace("\n"," ").replace("<","").replace(">","")
+                  for row in grouped[:60]:
+                      print(f"| {clean(row.get('departamento'))} | {clean(row.get('ciudad'))} | {int(row['cantidad'])} |",file=f)
+                  print("\nRevisar fuentes originales, deduplicar contratos de ventanas superpuestas y contrastar documentos de obra antes de incorporar evidencia.",file=f)
           PY
