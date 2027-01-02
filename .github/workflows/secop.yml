@@ -1,0 +1,31 @@
+name: Control semanal de disponibilidad SECOP II
+on:
+  schedule:
+    - cron: '15 11 * * 3'
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/secop.yml']
+permissions: {}
+jobs:
+  disponibilidad:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Validar consulta oficial sin publicar expedientes
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, urllib.parse, datetime, os
+          today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-5))).date()
+          since = today - datetime.timedelta(days=14)
+          terms = ["ACUEDUCTO","ALCANTARILLADO","AGUA POTABLE","CARROTANQUE","PTAP","PTAR"]
+          query = " OR ".join("upper(descripcion_del_proceso) like '%"+t+"%'" for t in terms)
+          params = {"$select":"count(id_contrato) as cantidad","$where":f"fecha_de_firma >= '{since}T00:00:00' AND fecha_de_firma < '{today}T00:00:00' AND ({query})"}
+          url = "https://www.datos.gov.co/resource/jbjy-vk9h.json?"+urllib.parse.urlencode(params)
+          with urllib.request.urlopen(url, timeout=100) as r:
+              count = int(json.load(r)[0]["cantidad"])
+          print("Consulta de conteo comprobada")
+          if today >= datetime.date(2027,1,3):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+                  print(f"SECOP II · Desde {since} hasta ayer, hora de Colombia. {count} coincidencias textuales por fecha de firma. Requieren revisión. [Consulta oficial]({url})",file=f)
+          PY
